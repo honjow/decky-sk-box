@@ -32,7 +32,7 @@ class Plugin:
 
     async def fsr_settings(self, action: str, model: str, indicator: bool):
         """Run the importer and environment.d writer as the desktop user."""
-        if action not in ("status", "install", "apply") or not isinstance(model, str):
+        if action not in ("status", "install", "apply", "select", "rollback") or not isinstance(model, str):
             raise ValueError("Invalid FSR request")
         user = pwd.getpwnam(USER)
         if not user.pw_uid:

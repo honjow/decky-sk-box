@@ -19,7 +19,7 @@ jobs:
     steps:
       - name: set git global safe directory
         run: |
-          pacman -Syu git npm --noconfirm
+          pacman -Syu git npm python-pip --noconfirm
           git config --global --add safe.directory $(realpath .)
 
       - uses: actions/checkout@v4
@@ -34,6 +34,7 @@ jobs:
           pnpm up --latest
           pnpm install --no-frozen-lockfile
           pnpm run build
+          python -m pip install --only-binary=:all: --require-hashes --no-compile --target py_modules/fsr_vendor -r fsr-requirements.txt
           tar -czvf decky-sk-box.tar.gz --transform 's,^,decky-sk-box/,' dist py_modules *.py *.json *.md *.js LICENSE
       
       - name: show files
