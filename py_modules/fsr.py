@@ -285,11 +285,10 @@ def proton_probe(tool):
             "supported": supported}
 
 
-def detect_proton(home, system=(Path("/usr/share/steam"), Path("/usr/local/share/steam"))):
+def proton_dirs(home, system):
     roots = (home / ".steam/root", home / ".steam/steam", home / ".local/share/Steam",
              home / ".var/app/com.valvesoftware.Steam/data/Steam", *system)
     seen = set()
-    rows = []
     for root in roots:
         try:
             tools = sorted((root / "compatibilitytools.d").iterdir())
@@ -300,17 +299,94 @@ def detect_proton(home, system=(Path("/usr/share/steam"), Path("/usr/local/share
                 if not tool.is_dir() or tool.resolve() in seen:
                     continue
                 seen.add(tool.resolve())
-                row = proton_probe(tool)
-                if row:
-                    rows.append(row)
+                yield tool
             except (OSError, RuntimeError):
                 continue
+
+
+def detect_proton(home, system=(Path("/usr/share/steam"), Path("/usr/local/share/steam"))):
+    rows = [row for tool in proton_dirs(home, system) if (row := proton_probe(tool))]
     for name in MINIMUMS:
         if not any(row["name"] == name for row in rows):
             rows.append({"name": name, "version": "", "status": "未检测到",
                          "supported": False})
     return sorted(rows, key=lambda row: (row["name"] not in MINIMUMS, row["name"],
                                          not row["supported"], row["version"]))
+
+
+# Fixed text only. Proton reads user_settings.py before checking fsr4hud.
+# Its default dictionary cannot override an inherited Steam setting.
+WATERMARK_SETTINGS = b'''# Managed by SK Box FSR (watermark only)
+import __main__
+from pathlib import Path
+
+user_settings = {}
+
+
+def _sk_box_watermark():
+    env = getattr(getattr(__main__, "g_session", None), "env", None)
+    if not isinstance(env, dict):
+        return
+    home = Path.home()
+    dll = home / ".local/share/decky-sk-box/fsr/current/amdxcffx64.dll"
+    if env.get("PROTON_FSR4_UPGRADE") != str(dll):
+        return
+    conf = home / ".config/environment.d/80-sk-box-fsr.conf"
+    if conf.is_symlink() or not conf.is_file():
+        return
+    lines = conf.read_text(encoding="utf-8").splitlines()
+    if lines[:2] != ["# Managed by SK Box FSR", f'PROTON_FSR4_UPGRADE="{dll}"']:
+        return
+    if env.get("PROTON_FSR4_INDICATOR") in (None, "1"):
+        env["PROTON_FSR4_INDICATOR"] = "1" if "PROTON_FSR4_INDICATOR=1" in lines else "0"
+
+
+try:
+    _sk_box_watermark()
+except (OSError, UnicodeError):
+    pass
+'''
+
+
+def watermark_tools(home):
+    for tool in proton_dirs(home, ()):
+        try:
+            if not tool.resolve().is_relative_to(home.resolve()) or tool.stat().st_uid != os.getuid():
+                continue
+            if not re.match(r"(?i)(GE-Proton|proton-cachyos)", tool.name):
+                continue
+            yield tool
+        except (RuntimeError, OSError):
+            continue
+
+
+def managed_settings(path):
+    return not path.is_symlink() and read_probe(path, len(WATERMARK_SETTINGS) + 1) == WATERMARK_SETTINGS
+
+
+def sync_watermark(home, needed):
+    for tool in watermark_tools(home):
+        path = tool / "user_settings.py"
+        try:
+            if managed_settings(path):
+                if not needed:
+                    path.unlink()
+                continue
+            if not needed or path.exists() or path.is_symlink():
+                continue
+            row = proton_probe(tool)
+            script = read_probe(tool / "proton")
+            if not row or not row["supported"] or not all(marker in script for marker in (
+                    b"import user_settings", b"g_session = Session()", b"PROTON_FSR4_INDICATOR",
+                    b"FSR_WATERMARK", b"fsr4hud")):
+                continue
+            # Publish without overwriting a settings file created concurrently.
+            with TemporaryDirectory(dir=tool) as temp:
+                source = Path(temp) / path.name
+                source.write_bytes(WATERMARK_SETTINGS)
+                os.link(source, path)
+        except OSError:
+            continue
 
 
 def steam_environments(proc=Path("/proc")):
@@ -348,6 +424,21 @@ def session_status(dll, model, indicator, ready, environments):
     return "active" if expected else "off"
 
 
+def runtime_status(home, dll, desired, ready, update=False):
+    envs = list(steam_environments())
+    status = session_status(dll, *desired, ready, envs)
+    only_watermark = (status == "pending" and desired[0] != "off"
+                      and session_status(dll, desired[0], not desired[1], ready, envs) == "active")
+    if update:
+        sync_watermark(home, only_watermark)
+    if only_watermark:
+        names = [tool.name for tool in watermark_tools(home)
+                 if managed_settings(tool / "user_settings.py")]
+        if names:
+            return "game", names
+    return status, []
+
+
 def manage(home, action, model, indicator):
     root = home / ".local/share/decky-sk-box/fsr"
     legacy = root / "4.1.2" / NAME
@@ -363,7 +454,8 @@ def manage(home, action, model, indicator):
         migrate = True
     if action == "session":
         configured = legacy if migrate or not current else dll
-        return {"session": session_status(configured, *original, configured.is_file(), steam_environments()),
+        session, tools = runtime_status(home, configured, original, configured.is_file())
+        return {"session": session, "watermarkTools": tools,
                 "model": original[0], "indicator": original[1], "current": current}
     items = library(root)
     if not current and legacy.is_file():
@@ -411,8 +503,8 @@ def manage(home, action, model, indicator):
                     pending.write_text(content, encoding="utf-8")
                     pending.replace(conf)
     configured = legacy if migrate and action == "status" else dll
-    session = session_status(configured, *desired, ready, steam_environments())
-    return {"session": session, "current": pointer(root, "current"),
+    session, tools = runtime_status(home, configured, desired, ready, action == "apply")
+    return {"session": session, "watermarkTools": tools, "current": pointer(root, "current"),
             "ready": ready, "active": items.get(target), "proton": detect_proton(home),
             "previous": items.get(prior) if prior != target else None,
             "versions": sorted(items.values(), key=order, reverse=True),

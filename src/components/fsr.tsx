@@ -25,6 +25,7 @@ const sessionLabels = {
   active: "已生效（Steam）",
   off: "已关闭",
   pending: "等待重启",
+  game: "水印随游戏启动生效",
   unavailable: "组件未就绪",
   unknown: "无法确认",
 };
@@ -49,6 +50,7 @@ const RestartModal: FC<{ closeModal?: () => void }> = ({ closeModal }) => (
 );
 
 interface FsrState {
+  watermarkTools: string[];
   current: string | null;
   session: keyof typeof sessionLabels;
   proton: { name: string; version: string; status: string; supported: boolean }[];
@@ -84,10 +86,13 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
         setError(result.error);
         return;
       }
+      const watermarkOnly = action === "apply" && cached?.model === result.model &&
+        cached.indicator !== result.indicator;
       cached = result;
       setState(result);
       if (result.changed) SteamUtils.simpleToast(result.session === "pending"
-        ? "FSR 设置已保存，请重启掌机后生效" : "FSR 设置已保存");
+        ? "FSR 设置已保存，请重启掌机后生效"
+        : watermarkOnly ? "水印已保存，请重新启动游戏" : "FSR 设置已保存");
       if (action === "install" && result.imported) {
         SteamUtils.simpleToast(result.imported.id === result.active?.id
           ? "组件已校验，当前版本已就绪" : "已加入版本列表，当前选择未变");
@@ -117,7 +122,7 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
     } else if (!cached) {
       request("status");
     } else {
-      type Session = Pick<FsrState, "session" | "model" | "indicator" | "current">;
+      type Session = Pick<FsrState, "session" | "model" | "indicator" | "current" | "watermarkTools">;
       void (call("fsr_settings", "session", "off", false) as Promise<Session | { error: string }>).then(result => {
         if (!mounted || start !== revision || !cached) return;
         if ("error" in result) {
@@ -242,6 +247,9 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
           <PanelSectionRow>
             <ToggleField
               label="验证水印"
+              description={state.session === "game"
+                ? `仅需重启游戏：${state.watermarkTools.join("、")}。其他版本可能需重启掌机。`
+                : "兼容的 Proton 下，修改水印只需重启游戏。"}
               disabled={busy}
               checked={state.indicator}
               onChange={(checked) => request("apply", state.model, checked)}
