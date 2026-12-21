@@ -25,7 +25,7 @@ const sessionLabels = {
   active: "已生效（Steam）",
   off: "已关闭",
   pending: "等待重启",
-  game: "水印随游戏启动生效",
+  game: "下次启动游戏生效",
   unavailable: "组件未就绪",
   unknown: "无法确认",
 };
@@ -50,7 +50,7 @@ const RestartModal: FC<{ closeModal?: () => void }> = ({ closeModal }) => (
 );
 
 interface FsrState {
-  watermarkTools: string[];
+  launchTools: string[];
   current: string | null;
   session: keyof typeof sessionLabels;
   proton: { name: string; version: string; status: string; supported: boolean }[];
@@ -86,13 +86,11 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
         setError(result.error);
         return;
       }
-      const watermarkOnly = action === "apply" && cached?.model === result.model &&
-        cached.indicator !== result.indicator;
       cached = result;
       setState(result);
       if (result.changed) SteamUtils.simpleToast(result.session === "pending"
         ? "FSR 设置已保存，请重启掌机后生效"
-        : watermarkOnly ? "水印已保存，请重新启动游戏" : "FSR 设置已保存");
+        : result.session === "unknown" ? "设置已保存，请重新检测" : "设置已保存，请重新启动游戏");
       if (action === "install" && result.imported) {
         SteamUtils.simpleToast(result.imported.id === result.active?.id
           ? "组件已校验，当前版本已就绪" : "已加入版本列表，当前选择未变");
@@ -122,7 +120,7 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
     } else if (!cached) {
       request("status");
     } else {
-      type Session = Pick<FsrState, "session" | "model" | "indicator" | "current" | "watermarkTools">;
+      type Session = Pick<FsrState, "session" | "model" | "indicator" | "current" | "launchTools">;
       void (call("fsr_settings", "session", "off", false) as Promise<Session | { error: string }>).then(result => {
         if (!mounted || start !== revision || !cached) return;
         if ("error" in result) {
@@ -159,7 +157,7 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
       {state && <>
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => request("status")}
-            description="点击刷新。游戏内实际模型请用验证水印确认。">
+            description={state.session === "game" ? `只需重启游戏：${state.launchTools.join("、")}。其他版本可能需重启掌机。` : "点击刷新。游戏内实际模型请用验证水印确认。"}>
             当前状态 · {sessionLabels[state.session]}
           </ButtonItem>
         </PanelSectionRow>
@@ -227,7 +225,7 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
         <PanelSectionRow>
           <ToggleField
             label="全局 FSR 4"
-            description="修改后请重启掌机。单游戏启动参数优先。"
+            description="兼容版本只需重启游戏。单游戏启动参数可能覆盖全局设置。"
             disabled={busy || (!state.ready && !enabled)}
             checked={state.model !== "off"}
             onChange={(checked) => request("apply", checked ? "auto" : "off")}
@@ -247,9 +245,7 @@ export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
           <PanelSectionRow>
             <ToggleField
               label="验证水印"
-              description={state.session === "game"
-                ? `仅需重启游戏：${state.watermarkTools.join("、")}。其他版本可能需重启掌机。`
-                : "兼容的 Proton 下，修改水印只需重启游戏。"}
+              description="在游戏画面中显示 FSR 版本和模型。"
               disabled={busy}
               checked={state.indicator}
               onChange={(checked) => request("apply", state.model, checked)}
