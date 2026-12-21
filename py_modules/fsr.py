@@ -313,6 +313,41 @@ def detect_proton(home, system=(Path("/usr/share/steam"), Path("/usr/local/share
                                          not row["supported"], row["version"]))
 
 
+def steam_environments(proc=Path("/proc")):
+    """Read only FSR settings from this user's Steam client processes."""
+    keys = {b"PROTON_FSR4_UPGRADE", b"FSR4_MODEL", b"PROTON_FSR4_INDICATOR"}
+    for pid in proc.glob("[0-9]*"):
+        try:
+            if (pid / "comm").read_bytes().strip() != b"steam" or pid.stat().st_uid != os.getuid():
+                continue
+            if (pid / "exe").readlink().name != "steam":
+                continue
+            data = (pid / "environ").read_bytes()
+            if data:
+                yield {os.fsdecode(k): os.fsdecode(v) for field in data.split(b"\0")
+                       for k, sep, v in [field.partition(b"=")] if sep and k in keys}
+        except OSError:
+            continue
+
+
+def session_status(dll, model, indicator, ready, environments):
+    expected = {}
+    if model != "off":
+        if not ready:
+            return "unavailable"
+        expected["PROTON_FSR4_UPGRADE"] = str(dll)
+        if model != "auto":
+            expected["FSR4_MODEL"] = model
+        if indicator:
+            expected["PROTON_FSR4_INDICATOR"] = "1"
+    matches = {env == expected for env in environments}
+    if len(matches) != 1:
+        return "unknown"
+    if False in matches:
+        return "pending"
+    return "active" if expected else "off"
+
+
 def manage(home, action, model, indicator):
     root = home / ".local/share/decky-sk-box/fsr"
     legacy = root / "4.1.2" / NAME
@@ -326,6 +361,10 @@ def manage(home, action, model, indicator):
     except ValueError:
         original = read_config(conf, legacy)
         migrate = True
+    if action == "session":
+        configured = legacy if migrate or not current else dll
+        return {"session": session_status(configured, *original, configured.is_file(), steam_environments()),
+                "model": original[0], "indicator": original[1], "current": current}
     items = library(root)
     if not current and legacy.is_file():
         try:
@@ -371,7 +410,10 @@ def manage(home, action, model, indicator):
                     pending = Path(temp) / conf.name
                     pending.write_text(content, encoding="utf-8")
                     pending.replace(conf)
-    return {"ready": ready, "active": items.get(target), "proton": detect_proton(home),
+    configured = legacy if migrate and action == "status" else dll
+    session = session_status(configured, *desired, ready, steam_environments())
+    return {"session": session, "current": pointer(root, "current"),
+            "ready": ready, "active": items.get(target), "proton": detect_proton(home),
             "previous": items.get(prior) if prior != target else None,
             "versions": sorted(items.values(), key=order, reverse=True),
             "source": source, "imported": imported, "model": desired[0],

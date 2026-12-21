@@ -1,6 +1,6 @@
 import { call } from "@decky/api";
-import { ButtonItem, DropdownItem, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
-import { FC, useState } from "react";
+import { ButtonItem, ConfirmModal, DropdownItem, PanelSection, PanelSectionRow, ToggleField, showModal } from "@decky/ui";
+import { FC, useEffect, useState } from "react";
 import { SteamUtils } from "../backend";
 
 const models = [
@@ -21,7 +21,36 @@ interface Build {
 const describe = (item: Build) =>
   `${item.version} · ${item.signed.slice(0, 10)} · ${item.id.slice(0, 8)}${item.experimental ? "（实验性）" : ""}`;
 
+const sessionLabels = {
+  active: "已生效（Steam）",
+  off: "已关闭",
+  pending: "等待重启",
+  unavailable: "组件未就绪",
+  unknown: "无法确认",
+};
+
+const RestartModal: FC<{ closeModal?: () => void }> = ({ closeModal }) => (
+  <ConfirmModal
+    strTitle="重启掌机？"
+    strDescription="重启将关闭游戏和其他应用。请先保存进度。"
+    strOKButtonText="确认重启"
+    strCancelButtonText="取消"
+    onCancel={closeModal}
+    closeModal={closeModal}
+    onOK={async () => {
+      closeModal?.();
+      try {
+        await SteamClient.System.RestartPC();
+      } catch {
+        SteamUtils.simpleToast("无法重启，请使用系统电源菜单");
+      }
+    }}
+  />
+);
+
 interface FsrState {
+  current: string | null;
+  session: keyof typeof sessionLabels;
   proton: { name: string; version: string; status: string; supported: boolean }[];
   ready: boolean;
   active: Build | null;
@@ -34,24 +63,31 @@ interface FsrState {
   changed: boolean;
 }
 
-export const FsrComponent: FC = () => {
-  const [state, setState] = useState<FsrState>();
-  const [busy, setBusy] = useState(false);
+// Keep the last completed scan while Decky hides or remounts the panel.
+let cached: FsrState | undefined;
+let pending: Promise<void> | undefined;
+let revision = 0;
+
+export const FsrComponent: FC<{ onBack: () => void }> = ({ onBack }) => {
+  const [state, setState] = useState<FsrState | undefined>(cached);
+  const [busy, setBusy] = useState(Boolean(pending));
   const [error, setError] = useState("");
   const enabled = state && state.model !== "off";
 
-  const request = async (action: "status" | "install" | "apply" | "select" | "rollback", model = "off", indicator = false) => {
-    if (busy) return;
+  const request = (action: "status" | "install" | "apply" | "select" | "rollback", model = "off", indicator = false) => {
+    if (pending) return;
+    revision++;
     setBusy(true);
     setError("");
-    try {
-      const result = await call("fsr_settings", action, model, indicator) as FsrState | { error: string };
+    pending = (call("fsr_settings", action, model, indicator) as Promise<FsrState | { error: string }>).then(result => {
       if ("error" in result) {
         setError(result.error);
         return;
       }
+      cached = result;
       setState(result);
-      if (result.changed) SteamUtils.simpleToast("FSR 设置已保存，重新登录后生效");
+      if (result.changed) SteamUtils.simpleToast(result.session === "pending"
+        ? "FSR 设置已保存，请重启掌机后生效" : "FSR 设置已保存");
       if (action === "install" && result.imported) {
         SteamUtils.simpleToast(result.imported.id === result.active?.id
           ? "组件已校验，当前版本已就绪" : "已加入版本列表，当前选择未变");
@@ -59,27 +95,74 @@ export const FsrComponent: FC = () => {
       if (action === "select" || action === "rollback") {
         SteamUtils.simpleToast(action === "rollback" ? "已回退，请重启游戏" : "已切换组件，请重启游戏");
       }
-    } catch (err) {
+    }).catch(err => {
       setError("读取或保存失败，请重试并检查 SK Box 日志");
       console.error("FSR settings", err);
-    } finally {
+    }).finally(() => {
+      pending = undefined;
       setBusy(false);
-    }
+    });
   };
+
+  useEffect(() => {
+    let mounted = true;
+    const start = revision;
+    if (pending) {
+      void pending.then(() => {
+        if (mounted) {
+          setState(cached);
+          setBusy(false);
+        }
+      });
+    } else if (!cached) {
+      request("status");
+    } else {
+      type Session = Pick<FsrState, "session" | "model" | "indicator" | "current">;
+      void (call("fsr_settings", "session", "off", false) as Promise<Session | { error: string }>).then(result => {
+        if (!mounted || start !== revision || !cached) return;
+        if ("error" in result) {
+          setError(result.error);
+        } else if (result.current !== cached.current) {
+          request("status");
+        } else {
+          cached = { ...cached, ...result };
+          setState(cached);
+        }
+      }).catch(() => {
+        if (mounted && start === revision) setError("无法确认当前状态，请重新检测");
+      });
+    }
+    return () => { mounted = false; };
+  }, []);
 
   return (
     <PanelSection title="FSR 超分辨率">
       <PanelSectionRow>
         <ButtonItem
           layout="below"
-          disabled={busy}
-          description={error || (state && "最低要求：GE-Proton 11-16 或 Proton-CachyOS 11.0-20261203。")}
-          onClick={() => state ? setState(undefined) : request("status")}
+          description={error || "最低要求：GE-Proton 11-16 或 Proton-CachyOS 11.0-20261203。"}
+          onClick={onBack}
         >
-          {busy ? "处理中…" : state ? "收起 FSR 设置" : "管理 FSR 4"}
+          返回 SK Box
         </ButtonItem>
       </PanelSectionRow>
+      {!state && <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy} onClick={() => request("status")}>
+          {busy ? "正在检测…" : "重新检测"}
+        </ButtonItem>
+      </PanelSectionRow>}
       {state && <>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => request("status")}
+            description="点击刷新。游戏内实际模型请用验证水印确认。">
+            当前状态 · {sessionLabels[state.session]}
+          </ButtonItem>
+        </PanelSectionRow>
+        {state.session === "pending" && <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => showModal(<RestartModal />)}>
+            立即重启
+          </ButtonItem>
+        </PanelSectionRow>}
         <PanelSectionRow>
           <ButtonItem
             layout="below"
@@ -139,7 +222,7 @@ export const FsrComponent: FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="全局 FSR 4"
-            description="游戏参数 PROTON_FSR4_UPGRADE=1 会覆盖组件路径。请用水印确认实际模型。"
+            description="修改后请重启掌机。单游戏启动参数优先。"
             disabled={busy || (!state.ready && !enabled)}
             checked={state.model !== "off"}
             onChange={(checked) => request("apply", checked ? "auto" : "off")}

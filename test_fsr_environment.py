@@ -2,7 +2,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from py_modules.fsr import detect_proton
+from py_modules.fsr import detect_proton, session_status
+
+
+class SessionTest(unittest.TestCase):
+    def test_session(self):
+        dll = Path("/test/current/amdxcffx64.dll")
+        lite = {"PROTON_FSR4_UPGRADE": str(dll), "FSR4_MODEL": "int8_lite",
+                "PROTON_FSR4_INDICATOR": "1"}
+        self.assertEqual(session_status(dll, "int8_lite", True, True, [lite]), "active")
+        self.assertEqual(session_status(dll, "int8_lite", True, True, [{}]), "pending")
+        self.assertEqual(session_status(dll, "int8_lite", False, True, [lite]), "pending")
+        self.assertEqual(session_status(dll, "auto", True, True, [lite]), "pending")
+        self.assertEqual(session_status(dll, "off", False, True, [lite]), "pending")
+        self.assertEqual(session_status(dll, "off", False, True, [{}]), "off")
+        self.assertEqual(session_status(dll, "auto", False, True, []), "unknown")
+        self.assertEqual(session_status(dll, "int8_lite", True, True, [{}, lite]), "unknown")
+        self.assertEqual(session_status(dll, "auto", False, False, [{}]), "unavailable")
 
 
 class EnvironmentTest(unittest.TestCase):

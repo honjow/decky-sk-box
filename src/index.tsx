@@ -1,8 +1,11 @@
 import {
+  ButtonItem,
   definePlugin,
+  PanelSection,
+  PanelSectionRow,
   staticClasses,
 } from "@decky/ui";
-import { FC } from "react";
+import { FC, useState } from "react";
 import { FaDemocrat } from "react-icons/fa";
 import {
   AdvanceComponent,
@@ -15,14 +18,27 @@ import {
 } from "./components";
 import { PluginManager } from "./backend";
 
+// Decky unmounts the panel when the quick access menu closes.
+let fsrOpen = false;
+
 const Content: FC<{}> = () => {
+  const [showFsr, setShowFsr] = useState(fsrOpen);
+  const navigate = (open: boolean) => {
+    fsrOpen = open;
+    setShowFsr(open);
+  };
+  if (showFsr) return <FsrComponent onBack={() => navigate(false)} />;
 
   return (
     <>
       <ToolComponent />
       <GeneralComponent />
       <AdvanceComponent />
-      <FsrComponent />
+      <PanelSection title="FSR 超分辨率">
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => navigate(true)}>管理 FSR 4</ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
       <FrzrCtlComponent />
       <AutoUpdateComponent />
       <MoreComponent />
