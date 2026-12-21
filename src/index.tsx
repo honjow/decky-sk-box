@@ -6,6 +6,7 @@ import { FC } from "react";
 import { FaDemocrat } from "react-icons/fa";
 import {
   AdvanceComponent,
+  FsrComponent,
   AutoUpdateComponent,
   FrzrCtlComponent,
   MoreComponent,
@@ -21,6 +22,7 @@ const Content: FC<{}> = () => {
       <ToolComponent />
       <GeneralComponent />
       <AdvanceComponent />
+      <FsrComponent />
       <FrzrCtlComponent />
       <AutoUpdateComponent />
       <MoreComponent />
