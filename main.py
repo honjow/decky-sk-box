@@ -1,4 +1,7 @@
+import asyncio
+import json
 import os
+import pwd
 
 
 import decky
@@ -19,12 +22,34 @@ from config import (
 
 class Plugin:
     async def _main(self):
+        self.fsr_lock = asyncio.Lock()
         self.settings = SettingsManager(
             name="config", settings_directory=decky.DECKY_PLUGIN_SETTINGS_DIR
         )
         # Initialize GPU manager
         self.gpu_manager = GpuManager(decky.DECKY_USER_HOME)
         decky.logger.info("Plugin initialized with GPU manager")
+
+    async def fsr_settings(self, action: str, model: str, indicator: bool):
+        """Run the importer and environment.d writer as the desktop user."""
+        if action not in ("status", "session", "install", "apply", "select", "rollback") or not isinstance(model, str):
+            raise ValueError("Invalid FSR request")
+        user = pwd.getpwnam(USER)
+        if not user.pw_uid:
+            raise RuntimeError("FSR configuration requires a non-root user")
+        helper = os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules", "fsr.py")
+        async with self.fsr_lock:
+            process = await asyncio.create_subprocess_exec(
+                "/usr/bin/python3", "-I", helper, action, model, "1" if indicator else "0",
+                user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                cwd=user.pw_dir, env={"HOME": user.pw_dir, "PATH": "/usr/bin"},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            output, errors = await process.communicate()
+            if process.returncode:
+                logger.error("FSR helper failed: %s", errors.decode(errors="replace"))
+                raise RuntimeError("无法处理 FSR 设置，请检查 SK Box 日志")
+            return json.loads(output)
 
     async def get_settings(self):
         return self.settings.getSetting(CONFIG_KEY)
